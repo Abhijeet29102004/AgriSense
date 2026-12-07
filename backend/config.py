@@ -12,7 +12,15 @@ load_dotenv(BASE_DIR / ".env")
 
 def _origins() -> list[str]:
     configured = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")
-    return [origin.strip().rstrip("/") for origin in configured.split(",") if origin.strip()]
+    origins = [
+        origin.strip().rstrip("/")
+        for origin in configured.split(",")
+        if origin.strip()
+    ]
+    production_origin = "https://agri-sense-psi.vercel.app"
+    if production_origin not in origins:
+        origins.append(production_origin)
+    return origins
 
 
 FRONTEND_ORIGINS = _origins()
