@@ -122,6 +122,9 @@ def ingest_sqlite_db(db_path, table_name, chunk_size=500):
     except Exception as e:
         print(f"Error ingesting {db_path}: {e}")
 
+
+       
+
 # ================= DATABASE & MESSAGE HISTORY =================
 
 conn = sqlite3.connect("chat_history.db", check_same_thread=False)
@@ -299,7 +302,7 @@ def safe_context(docs, max_chars=1500):
 def get_market_price_table(db_path, commodity, district):
     try:
         conn = sqlite3.connect(db_path)
-        # 1. Try to get prices for the given district (partial match for commodity)
+        # Get the most recent price date for the commodity and district
         query = """
             SELECT 
                 "Market Name", 
@@ -310,9 +313,16 @@ def get_market_price_table(db_path, commodity, district):
                 "Price Date"
             FROM market_prices
             WHERE LOWER(Commodity) LIKE ? AND "District Name" LIKE ?
+            AND "Price Date" = (
+                SELECT MAX("Price Date") FROM market_prices
+                WHERE LOWER(Commodity) LIKE ? AND "District Name" LIKE ?
+            )
             ORDER BY "Market Name"
         """
-        df = pd.read_sql_query(query, conn, params=[f"%{commodity.lower()}%", district])
+        df = pd.read_sql_query(query, conn, params=[
+            f"%{commodity.lower()}%", district,
+            f"%{commodity.lower()}%", district
+        ])
         # 2. If not found, try to get prices for the nearby district (if provided)
         if df.empty and district:
             query_nearby = """
@@ -325,7 +335,8 @@ def get_market_price_table(db_path, commodity, district):
                     "Price Date"
                 FROM market_prices
                 WHERE LOWER(Commodity) LIKE ? AND "District Name" LIKE ?
-                ORDER BY "Market Name"
+                ORDER BY "Price Date"
+                DESC
             """
             df = pd.read_sql_query(query_nearby, conn, params=[f"%{commodity.lower()}%", district])
             if not df.empty:
@@ -346,7 +357,8 @@ def get_market_price_table(db_path, commodity, district):
                     "Price Date"
                 FROM market_prices
                 WHERE LOWER(Commodity) LIKE ?
-                ORDER BY "District Name", "Market Name"
+                ORDER BY "Price Date"
+                DESC
             """
             df = pd.read_sql_query(query_all, conn, params=[f"%{commodity.lower()}%"])
             if not df.empty:
@@ -392,7 +404,22 @@ async def ask(
     district = location_info.get("district")
     city = location_info.get("city")
 
-        # 🔹 Special case: cold tolerance
+    # --- NEW: Fetch recent chat history for context ---
+    cursor.execute(
+        "SELECT role, content FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT 6",
+        (chat_id,)
+    )
+    history_rows = cursor.fetchall()
+    history_rows = history_rows[::-1]  # chronological order
+
+    chat_history_prompt = ""
+    for role, content in history_rows:
+        if role == "user":
+            chat_history_prompt += f"Farmer: {content}\n"
+        elif role == "assistant":
+            chat_history_prompt += f"Assistant: {content}\n"
+
+    # 🔹 Special case: cold tolerance
     if "temperature drop" in query.lower() or "cold" in query.lower():
         crop_match = re.search(r'\b(?:my|the)\s+([a-zA-Z ]+)\s+yield', query.lower())
         crop_name = crop_match.group(1).strip() if crop_match else None
@@ -446,8 +473,9 @@ async def ask(
         weather_context = f"Soil & Moisture: {soil_moisture}\nForecast: {weather_forecast[:1500]}"
     prompt_rules = (
         "Rules:\n"
-        "Only provide market price information if the user explicitly asks for market price. In all other cases, do not include market price details."
+        "Only provide market price information if the user explicitly asks for market price. In all other cases, do not include market price details.\n"
         "if the irrigation question is asked then DAS(days after sowing) should be explained not just DAS should be given it should be easy for the farmers\n"
+        "For soil moisture data, don't just list numbers. Interpret what the readings mean (e.g., 'topsoil is dry', 'subsoil has adequate moisture') and give practical recommendations based on these levels.\n"
         "if you are giving weather forcast information then give in a structured manner not the raw details\n"
         "- Only answer the exact question asked. Do not provide extra explanations.\n"
         "- if the user asks for market prices then give details like market name min price max price and modal price in different rows not in a table format\n"
@@ -464,6 +492,9 @@ async def ask(
     ai_prompt = f"""
     You are an agriculture assistant for Indian farmers.
     Farmer's Location → State: {state}, District: {district}, City: {city}
+
+    Recent Conversation:
+    {chat_history_prompt}
 
     Q&A examples:
     {few_shot_prompt}
@@ -499,7 +530,7 @@ async def ask(
         except Exception as e:
             pass  # fallback to English if translation fails
 
-    store_message(user_id, "assistant", ai_content,chat_id)
+    store_message(user_id, "assistant", ai_content, chat_id)
     return {"query": query, "location": location_info, "response": ai_content}
 
 @app.get("/history")
