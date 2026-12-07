@@ -23,15 +23,14 @@ tf-keras==2.15.0
 httpx
 python-dotenv
 groq
-langchain
-sentence-transformers
+langchain==0.1.12
+langchain-community==0.0.28
 chromadb
 deep-translator
 geopy
 PyPDF2
 sqlalchemy
 psycopg[binary]
-langchain-community
 python-multipart
 passlib[bcrypt]
 python-jose[cryptography]
