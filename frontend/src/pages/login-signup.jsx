@@ -1,11 +1,8 @@
 import React, { useState, useEffect } from "react";
 import axios from "axios";
 import { useNavigate, Routes, Route } from "react-router-dom";
+import { API_URL, GOOGLE_CLIENT_ID, GOOGLE_REDIRECT_URI } from "../config.js";
 
-const API_URL = "http://127.0.0.1:8000";
-const GOOGLE_CLIENT_ID =
-  "941016266537-e2pfksi31c97959fmfin5hgk9iffa40p.apps.googleusercontent.com";
-const GOOGLE_REDIRECT_URI = "http://localhost:5173/oauth-callback";
 const GOOGLE_SCOPE = "openid email profile";
 
 function getGoogleOAuthURL() {

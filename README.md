@@ -135,15 +135,16 @@ AgriSense/
    ```
 
 4. **Configure environment variables:**
-   - Copy `.envSample` to `.env` in the `backend/` folder.
-   - Fill in your API keys:
+   - Copy `backend/.envSample` to `backend/.env`.
+   - Set the required API keys and local defaults:
      ```
-
-      GROQ_API_KEY=your groq api key
-      WEATHER_API_KEY=cab3be2a205d856f3504032be92d0522
-      AGRO_API_KEY=00397c779310a78463e1b09b502ce32f
-      WEATHERBIT_KEY=b77e8de87e4e4d2795df2760e5aeec56
-      OPENCAGE_KEY=b2bba873d07349ddb7193f3abc1de3a5
+      GROQ_API_KEY=<your Groq API key>
+      WEATHERBIT_KEY=<your Weatherbit API key>
+      OPENCAGE_KEY=<your OpenCage API key>
+      JWT_SECRET=<a long random secret>
+      FRONTEND_ORIGIN=http://localhost:5173
+      DATABASE_URL=
+      APP_DATA_DIR=
      ```
 
 5. **Add your CSV and PDF files:**
@@ -201,6 +202,42 @@ python DailyUpdate.py
 
 3. **Access the app:**
    - Open [http://localhost:5173](http://localhost:5173) in your browser.
+
+---
+
+## Production Deployment
+
+The Render Blueprint in `render.yaml` deploys the FastAPI backend. Deploy the Vite
+frontend separately as a static site, or on another static hosting provider.
+
+1. **Prepare Supabase:** In the Supabase SQL Editor for your project, run
+   [`backend/migrations/002_pgvector.sql`](backend/migrations/002_pgvector.sql).
+   This creates the `document_chunks` table and vector index used by retrieval.
+2. **Deploy the backend on Render:** Create a Blueprint from this repository and
+   set the service's `GROQ_API_KEY`, `WEATHERBIT_KEY`, `OPENCAGE_KEY`, `JWT_SECRET`,
+   `DATABASE_URL`, and `FRONTEND_ORIGIN` environment variables. Set
+   `DATABASE_URL` to the Supabase Postgres connection string, `FRONTEND_ORIGIN` to
+   the deployed frontend's exact origin, and keep `ENVIRONMENT=production`.
+   Render uses `/health` as its health check.
+3. **Deploy the frontend:** Configure a static site with root directory `frontend`,
+   build command `npm run build`, and publish directory `dist`. Set
+   `VITE_API_URL` to the deployed backend URL. If Google sign-in is enabled, set
+   `VITE_GOOGLE_CLIENT_ID` and `VITE_GOOGLE_REDIRECT_URI` to values registered for
+   the deployed site in Google Cloud.
+4. **Load retrieval data:** After applying the migration, set `DATABASE_URL` in
+   `backend/.env` to the same Supabase connection string and run:
+   ```bash
+   cd backend
+   python ingest_vectors.py
+   ```
+   This embeds and uploads the source documents from `data_csv/`, `data_pdf/`, and
+   `data_states/`. Review those files before running ingestion. Do not use
+   `--reset` unless you intend to clear all existing document chunks first.
+
+Do not commit `.env` files or put private API keys in frontend `VITE_*` variables;
+Vite embeds those values in the public frontend build. Until the pgvector migration
+is present, local development can fall back to Chroma, but production retrieval
+requires the Supabase migration and ingested chunks.
 
 ---
 

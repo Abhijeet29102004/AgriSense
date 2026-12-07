@@ -1,5 +1,6 @@
 import { useState } from "react";
 import axios from "axios";
+import { API_URL } from "../config.js";
 
 function UploadCSV() {
   const [file, setFile] = useState(null);
@@ -11,7 +12,7 @@ function UploadCSV() {
     formData.append("file", file);
 
     try {
-      const res = await axios.post("http://localhost:8000/ingest/file", formData, {
+      const res = await axios.post(`${API_URL}/ingest/file`, formData, {
         headers: { "Content-Type": "multipart/form-data" },
       });
       console.log("Uploaded:", res.data);

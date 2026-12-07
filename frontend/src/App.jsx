@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { BrowserRouter as Router, Routes, Route } from "react-router-dom";
 import axios from "axios";
 import { v4 as uuidv4 } from "uuid";
@@ -13,6 +13,7 @@ import Sidebar from "./components/sidebar.jsx";
 import ChatBox from "./components/Chat.jsx";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
+import { API_URL } from "./config.js";
 
 
 
@@ -63,17 +64,15 @@ function getUserFromToken() {
 
 function MainApp() {
 
-  
+  const backendUrl = API_URL;
+
   const [userId] = useState(() => uuidv4());
-  const [query, setQuery] = useState("");
   const [messages, setMessages] = useState([]);
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode] = useState(false);
   const [location, setLocation] = useState({ lat: null, lon: null });
-  const [listening, setListening] = useState(false);
   const [lang, setLang] = useState("en");
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading] = useState(false);
   const [showWelcome, setShowWelcome] = useState(false);
-  const [lastUserQuery, setLastUserQuery] = useState("");
   const [showLocationModal, setShowLocationModal] = useState(false);
   const [mapPosition, setMapPosition] = useState([20.5937, 78.9629]); // Default to center of India
   const [locationName, setLocationName] = useState("");
@@ -87,7 +86,6 @@ function MainApp() {
   const mapRef = useRef(null);
   const chatBoxRef = useRef(null);
   const locationToastShown = useRef(false); // <-- Add this line
-  const prevUser = useRef(null);
 
   const formatLocation = () => {
     if (!location.lat || !location.lon) return "Location not set";
@@ -210,20 +208,20 @@ const determineZoomLevel = (locationType) => {
       }
     };
     fetchHistory();
-  }, [userId]);
+  }, [backendUrl, userId]);
 
   // Refresh chats
-  const refreshChats = async () => {
+  const refreshChats = useCallback(async () => {
     if (user && user.user_id) {
       const res = await axios.get(`${backendUrl}/user/chats`, { params: { user_id: user.user_id } });
       setChats(res.data.chats);
       // Remove setActiveChatId here!
     }
-  };
+  }, [backendUrl, user]);
 
   useEffect(() => {
     refreshChats();
-  }, [user]);
+  }, [refreshChats]);
 
   // Function to get location name from coordinates
   const fetchLocationName = async (lat, lon) => {
@@ -531,15 +529,6 @@ const determineZoomLevel = (locationType) => {
   ]
 };
 
-  const handlePromptSelect = (template) => {
-    setQuery(template);
-    handleSubmit(null, template);
-  };
-
-  const backendUrl = "http://127.0.0.1:8000";
-
-
-
   useEffect(() => {
   if (user) {
     setShowWelcome(true);
@@ -583,10 +572,6 @@ const determineZoomLevel = (locationType) => {
       setShowLocationModal(false);
     }
   };
-  const handleNewChat = () => {
-    setMessages([]);
-  };
-
   useEffect(() => {
     const onStorage = () => setUser(getUserFromToken());
     window.addEventListener("storage", onStorage);
@@ -611,7 +596,7 @@ const determineZoomLevel = (locationType) => {
       }
     };
     selectOrCreateChat();
-  }, [user]);
+  }, [backendUrl, user]);
 
   return (
   <>

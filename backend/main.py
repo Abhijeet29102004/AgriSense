@@ -7,25 +7,39 @@ import re
 from fastapi import FastAPI, Form
 from fastapi.middleware.cors import CORSMiddleware
 from groq import Groq
-from dotenv import load_dotenv
 from langchain.vectorstores import Chroma
 from langchain.embeddings import HuggingFaceEmbeddings
 from langchain.document_loaders import PyPDFLoader
 from deep_translator import GoogleTranslator
 from geopy.distance import geodesic
+from sqlalchemy import select, text
 from auth import router as auth_router
 from user_history import router as user_history_router
-
-load_dotenv()
+from config import APP_DATA_DIR, BASE_DIR, FRONTEND_ORIGINS, require_environment
+from database import Message, SessionLocal, engine, initialize_database
+from vector_store import is_ready as pgvector_ready, search_chunks
 
 app = FastAPI()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=FRONTEND_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.on_event("startup")
+def validate_configuration() -> None:
+    require_environment("GROQ_API_KEY", "WEATHERBIT_KEY", "OPENCAGE_KEY", "JWT_SECRET")
+    if os.getenv("ENVIRONMENT") == "production":
+        require_environment("DATABASE_URL")
+    initialize_database()
+
+
+@app.get("/health")
+def health_check() -> dict[str, str]:
+    return {"status": "ok"}
 
 
 app.include_router(auth_router)
@@ -34,14 +48,14 @@ app.include_router(user_history_router)
 client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 embedding_model = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
 
-db = Chroma(collection_name="knowledge_base", embedding_function=embedding_model, persist_directory="./chroma_db")
-db_seeds = Chroma(collection_name="seed_db", embedding_function=embedding_model, persist_directory="./chroma_seeds")
-db_states = Chroma(collection_name="state_db", embedding_function=embedding_model, persist_directory="./chroma_states")
-db_custom = Chroma(collection_name="custom_db", embedding_function=embedding_model, persist_directory="./chroma_custom")
+db = Chroma(collection_name="knowledge_base", embedding_function=embedding_model, persist_directory=str(APP_DATA_DIR / "chroma_db"))
+db_seeds = Chroma(collection_name="seed_db", embedding_function=embedding_model, persist_directory=str(APP_DATA_DIR / "chroma_seeds"))
+db_states = Chroma(collection_name="state_db", embedding_function=embedding_model, persist_directory=str(APP_DATA_DIR / "chroma_states"))
+db_custom = Chroma(collection_name="custom_db", embedding_function=embedding_model, persist_directory=str(APP_DATA_DIR / "chroma_custom"))
 
 # ================= INGESTION FUNCTIONS =================
 
-def ingest_all_csvs(folder_path="data_csv", chunk_size=500):
+def ingest_all_csvs(folder_path=BASE_DIR / "data_csv", chunk_size=500):
     csv_files = glob.glob(os.path.join(folder_path, "*.csv"))
     for csv_file in csv_files:
         try:
@@ -57,7 +71,7 @@ def ingest_all_csvs(folder_path="data_csv", chunk_size=500):
 
 
 
-def ingest_pdfs(folder_path="data_pdf"):
+def ingest_pdfs(folder_path=BASE_DIR / "data_pdf"):
     pdf_files = glob.glob(os.path.join(folder_path, "*.pdf"))
     for pdf_file in pdf_files:
         try:
@@ -69,7 +83,7 @@ def ingest_pdfs(folder_path="data_pdf"):
             print(f"Error ingesting {pdf_file}: {e}")
     db_seeds.persist()
 
-def ingest_seed_csvs(folder_path="data_pdf", chunk_size=5):
+def ingest_seed_csvs(folder_path=BASE_DIR / "data_pdf", chunk_size=5):
     csv_files = glob.glob(os.path.join(folder_path, "*.csv"))
     for csv_file in csv_files:
         try:
@@ -87,7 +101,7 @@ def ingest_seed_csvs(folder_path="data_pdf", chunk_size=5):
             print(f"Error ingesting seed CSV {csv_file}: {e}")
     db_seeds.persist()
 
-def ingest_state_txts(folder_path="data_states"):
+def ingest_state_txts(folder_path=BASE_DIR / "data_states"):
     txt_files = glob.glob(os.path.join(folder_path, "*.txt"))
     for txt_file in txt_files:
         try:
@@ -100,7 +114,7 @@ def ingest_state_txts(folder_path="data_states"):
     db_states.persist()
 
 # # Dynamically build the absolute path for the DB file
-db_file_path = os.path.join(os.path.dirname(__file__), "agri_market.db")    
+db_file_path = APP_DATA_DIR / "agri_market.db"
 
 def ingest_sqlite_db(db_path, table_name, chunk_size=500):
     try:
@@ -125,42 +139,33 @@ def ingest_sqlite_db(db_path, table_name, chunk_size=500):
 
        
 
-# ================= DATABASE & MESSAGE HISTORY =================
-
-conn = sqlite3.connect("chat_history.db", check_same_thread=False)
-cursor = conn.cursor()
-cursor.execute("""
-CREATE TABLE IF NOT EXISTS messages (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT,
-    role TEXT,
-    content TEXT,
-    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-)
-""")
-conn.commit()
-
-# Ensure chats table exists
-cursor.execute("""
-CREATE TABLE IF NOT EXISTS chats (
-    id TEXT PRIMARY KEY,
-    user_id TEXT,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    title TEXT
-)
-""")
-conn.commit()
-
-# Ensure chat_id column exists in messages table
-cursor.execute("PRAGMA table_info(messages)")
-columns = [col[1] for col in cursor.fetchall()]
-if "chat_id" not in columns:
-    cursor.execute("ALTER TABLE messages ADD COLUMN chat_id TEXT")
-    conn.commit()
-
 def store_message(user_id, role, content, chat_id=None):
-    cursor.execute("INSERT INTO messages (user_id, role, content, chat_id) VALUES (?, ?, ?, ?)", (user_id, role, content, chat_id))
-    conn.commit()
+    with SessionLocal() as session:
+        session.add(
+            Message(user_id=str(user_id), role=role, content=content, chat_id=chat_id)
+        )
+        session.commit()
+
+
+def get_recent_messages(chat_id: str, limit: int = 6):
+    with SessionLocal() as session:
+        rows = session.execute(
+            select(Message.role, Message.content)
+            .where(Message.chat_id == chat_id)
+            .order_by(Message.id.desc())
+            .limit(limit)
+        ).all()
+    return list(reversed(rows))
+
+
+def get_user_messages(user_id: str, limit: int = 50):
+    with SessionLocal() as session:
+        return session.execute(
+            select(Message.role, Message.content, Message.timestamp)
+            .where(Message.user_id == str(user_id))
+            .order_by(Message.id.asc())
+            .limit(limit)
+        ).all()
 
 # ================= LOCATION & WEATHER =================
 
@@ -299,78 +304,73 @@ def safe_context(docs, max_chars=1500):
 
 # ================= MARKET PRICE TABLE =================
 
-def get_market_price_table(db_path, commodity, district):
+def get_market_price_table(commodity, district):
     try:
-        conn = sqlite3.connect(db_path)
         # Get the most recent price date for the commodity and district
-        query = """
+        query = text("""
             SELECT 
-                "Market Name", 
-                "District Name", 
-                "Min Price(Rs./Quintal)", 
-                "Max Price(Rs./Quintal)", 
-                "Modal Price(Rs./Quintal)", 
+                "Market Name",
+                "District Name",
+                "Min Price(Rs./Quintal)",
+                "Max Price(Rs./Quintal)",
+                "Modal Price(Rs./Quintal)",
                 "Price Date"
             FROM market_prices
-            WHERE LOWER(Commodity) LIKE ? AND "District Name" LIKE ?
+            WHERE LOWER("Commodity") LIKE :commodity AND "District Name" LIKE :district
             AND "Price Date" = (
                 SELECT MAX("Price Date") FROM market_prices
-                WHERE LOWER(Commodity) LIKE ? AND "District Name" LIKE ?
+                WHERE LOWER("Commodity") LIKE :commodity AND "District Name" LIKE :district
             )
             ORDER BY "Market Name"
-        """
-        df = pd.read_sql_query(query, conn, params=[
-            f"%{commodity.lower()}%", district,
-            f"%{commodity.lower()}%", district
-        ])
+        """)
+        params = {"commodity": f"%{commodity.lower()}%", "district": district}
+        with engine.connect() as connection:
+            df = pd.read_sql_query(query, connection, params=params)
         # 2. If not found, try to get prices for the nearby district (if provided)
         if df.empty and district:
-            query_nearby = """
+            query_nearby = text("""
                 SELECT 
-                    "Market Name", 
-                    "District Name", 
-                    "Min Price(Rs./Quintal)", 
-                    "Max Price(Rs./Quintal)", 
-                    "Modal Price(Rs./Quintal)", 
+                    "Market Name",
+                    "District Name",
+                    "Min Price(Rs./Quintal)",
+                    "Max Price(Rs./Quintal)",
+                    "Modal Price(Rs./Quintal)",
                     "Price Date"
                 FROM market_prices
-                WHERE LOWER(Commodity) LIKE ? AND "District Name" LIKE ?
-                ORDER BY "Price Date"
-                DESC
-            """
-            df = pd.read_sql_query(query_nearby, conn, params=[f"%{commodity.lower()}%", district])
+                WHERE LOWER("Commodity") LIKE :commodity AND "District Name" LIKE :district
+                ORDER BY "Price Date" DESC
+            """)
+            with engine.connect() as connection:
+                df = pd.read_sql_query(query_nearby, connection, params=params)
             if not df.empty:
-                conn.close()
                 return (
                     f"No price data found for district '{district}'. Showing prices for nearby district '{district}':\n\n"
                     + df.to_markdown(index=False)
                 )
         # 3. If still not found, show all available prices for the commodity
         if df.empty:
-            query_all = """
+            query_all = text("""
                 SELECT 
-                    "Market Name", 
-                    "District Name", 
-                    "Min Price(Rs./Quintal)", 
-                    "Max Price(Rs./Quintal)", 
-                    "Modal Price(Rs./Quintal)", 
+                    "Market Name",
+                    "District Name",
+                    "Min Price(Rs./Quintal)",
+                    "Max Price(Rs./Quintal)",
+                    "Modal Price(Rs./Quintal)",
                     "Price Date"
                 FROM market_prices
-                WHERE LOWER(Commodity) LIKE ?
-                ORDER BY "Price Date"
-                DESC
-            """
-            df = pd.read_sql_query(query_all, conn, params=[f"%{commodity.lower()}%"])
+                WHERE LOWER("Commodity") LIKE :commodity
+                ORDER BY "Price Date" DESC
+            """)
+            with engine.connect() as connection:
+                df = pd.read_sql_query(
+                    query_all, connection, params={"commodity": f"%{commodity.lower()}%"}
+                )
             if not df.empty:
-                conn.close()
                 return (
                     f"No price data found for district '{district}'. Showing prices from all available regions:\n\n"
                     + df.to_markdown(index=False)
                 )
-            else:
-                conn.close()
-                return "No price data found for this commodity."
-        conn.close()
+            return "No price data found for this commodity."
         return df.to_markdown(index=False)
     except Exception as e:
         return f"Error: {e}"
@@ -405,12 +405,7 @@ async def ask(
     city = location_info.get("city")
 
     # --- NEW: Fetch recent chat history for context ---
-    cursor.execute(
-        "SELECT role, content FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT 6",
-        (chat_id,)
-    )
-    history_rows = cursor.fetchall()
-    history_rows = history_rows[::-1]  # chronological order
+    history_rows = get_recent_messages(chat_id)
 
     chat_history_prompt = ""
     for role, content in history_rows:
@@ -423,10 +418,6 @@ async def ask(
     if "temperature drop" in query.lower() or "cold" in query.lower():
         crop_match = re.search(r'\b(?:my|the)\s+([a-zA-Z ]+)\s+yield', query.lower())
         crop_name = crop_match.group(1).strip() if crop_match else None
-
-        retriever_cold = db_seeds.as_retriever(search_kwargs={"k": 2})
-        cold_docs = retriever_cold.get_relevant_documents(f"{crop_name} cold tolerance")
-        cold_context = safe_context(cold_docs, max_chars=1500)
 
         forecast = await get_weather_forecast(lat, lon, days=7)
         min_temps = []
@@ -443,7 +434,7 @@ async def ask(
     if any(w in query_en.lower() for w in ["price", "market", "mandi", "sell"]):
         matches = re.findall(r"\b(?:of|for)\s+([a-zA-Z ]+)", query_en.lower())
         commodity = matches[-1].strip() if matches else ""
-        market_context = get_market_price_table("agri_market.db", commodity, district)
+        market_context = get_market_price_table(commodity, district)
 
     # Few-shot examples
     examples = get_fewshot_examples(query_en)
@@ -452,18 +443,36 @@ async def ask(
         for ex in examples:
             few_shot_prompt += f"Q: {ex['instruction']}\nA: {ex['output']}\n"
 
-    # Knowledge context
-    retriever_main = db.as_retriever(search_kwargs={"k": k})
-    retriever_seeds = db_seeds.as_retriever(search_kwargs={"k": k})
-    retriever_custom = db_custom.as_retriever(search_kwargs={"k": k})
+    # Knowledge context. Production reads durable pgvector chunks; local
+    # development can continue to use the existing Chroma files until ingestion.
+    if pgvector_ready():
+        query_embedding = embedding_model.embed_query(query_en)
+        main_context = "\n\n".join(
+            search_chunks("general", query_embedding, limit=k)
+        )
+        seed_context = "\n\n".join(
+            search_chunks("seeds", query_embedding, limit=k)
+        )
+        custom_context = "\n\n".join(
+            search_chunks("custom", query_embedding, limit=k)
+        )
+        state_context = "\n\n".join(
+            search_chunks("states", query_embedding, limit=k, state=state)
+        ) if state else ""
+    else:
+        retriever_main = db.as_retriever(search_kwargs={"k": k})
+        retriever_seeds = db_seeds.as_retriever(search_kwargs={"k": k})
+        retriever_custom = db_custom.as_retriever(search_kwargs={"k": k})
 
-    main_context = safe_context(retriever_main.get_relevant_documents(query_en))
-    seed_context = safe_context(retriever_seeds.get_relevant_documents(query_en))
-    custom_context = safe_context(retriever_custom.get_relevant_documents(query_en))
-    state_context = ""
-    if state:
-        retriever_state = db_states.as_retriever(search_kwargs={"k": k, "filter": {"state": state}})
-        state_context = safe_context(retriever_state.get_relevant_documents(query_en))
+        main_context = safe_context(retriever_main.get_relevant_documents(query_en))
+        seed_context = safe_context(retriever_seeds.get_relevant_documents(query_en))
+        custom_context = safe_context(retriever_custom.get_relevant_documents(query_en))
+        state_context = ""
+        if state:
+            retriever_state = db_states.as_retriever(
+                search_kwargs={"k": k, "filter": {"state": state}}
+            )
+            state_context = safe_context(retriever_state.get_relevant_documents(query_en))
 
     # Weather/soil snippet
     weather_context = ""
@@ -535,7 +544,6 @@ async def ask(
 
 @app.get("/history")
 async def get_history(user_id: str, limit: int = 50):
-    cursor.execute("SELECT role, content, timestamp FROM messages WHERE user_id = ? ORDER BY id ASC LIMIT ?", (user_id, limit))
-    rows = cursor.fetchall()
+    rows = get_user_messages(user_id, limit)
     history = [{"role": r[0], "content": r[1], "timestamp": r[2]} for r in rows]
     return {"history": history}

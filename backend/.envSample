@@ -1,5 +1,8 @@
-OPENAI_API_KEY=
 GROQ_API_KEY=
-WEATHER_API_KEY=
-AGRO_API_KEY=
 WEATHERBIT_KEY=
+OPENCAGE_KEY=
+JWT_SECRET=
+FRONTEND_ORIGIN=http://localhost:5173
+DATABASE_URL=
+# Optional local directory for SQLite and Chroma while the Postgres migration is pending.
+APP_DATA_DIR=

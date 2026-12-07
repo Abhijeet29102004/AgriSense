@@ -1,6 +1,7 @@
 // src/components/ChatBox.jsx
 import React, { useState, useEffect, useRef, forwardRef, useImperativeHandle } from "react";
 import axios from "axios";
+import { API_URL } from "../config.js";
 import { FaMicrophone, FaRedo } from "react-icons/fa";
 import ReactMarkdown from "react-markdown";
 import clogo from "../assets/clogo.jpg";
@@ -109,7 +110,6 @@ if (typeof window !== "undefined" && !document.getElementById("chat-css")) {
   document.head.appendChild(style);
 }
 
-const API_URL = "http://127.0.0.1:8000";
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
 const ChatBox = forwardRef(({ activeChatId, user, refreshChats, location, lang }, ref) => {

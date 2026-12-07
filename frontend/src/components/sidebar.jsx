@@ -1,8 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { FaBars, FaPlus, FaUserCircle, FaSignInAlt } from "react-icons/fa";
 import axios from "axios";
-
-const API_URL = "http://127.0.0.1:8000";
+import { API_URL } from "../config.js";
 
 const Sidebar = ({ open, onToggle, user, chats, activeChatId, setActiveChatId, refreshChats, onLogout }) => {
   const [showPopup, setShowPopup] = useState(false);
@@ -22,13 +21,6 @@ const Sidebar = ({ open, onToggle, user, chats, activeChatId, setActiveChatId, r
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [showPopup]);
 
-  const handleLogout = () => {
-    localStorage.removeItem("token");
-    setShowPopup(false);
-    window.dispatchEvent(new Event("storage"));
-    // Do NOT call setUser here; parent will handle user state.
-  };
-
   const handleLogin = () => {
     window.location.href = "/login";
   };
@@ -45,19 +37,6 @@ const Sidebar = ({ open, onToggle, user, chats, activeChatId, setActiveChatId, r
       const res = await axios.post(`${API_URL}/user/new_chat`, formData);
       await refreshChats(); // Refresh the chat list first
       setActiveChatId(res.data.chat_id); // Then select the new chat
-    }
-  };
-
-  const handleSendMessage = async (message) => {
-    if (activeChatId) {
-      // Send message to the server
-      await axios.post(`${API_URL}/chat/${activeChatId}/message`, { text: message });
-
-      // After sending the first message in a chat
-      await axios.post(`${API_URL}/user/update_chat_title`, {
-        chat_id: activeChatId,
-        title: message
-      });
     }
   };
 

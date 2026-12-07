@@ -30,6 +30,7 @@ deep-translator
 geopy
 PyPDF2
 sqlalchemy
+psycopg[binary]
 langchain-community
 python-multipart
 passlib[bcrypt]
