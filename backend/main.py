@@ -515,7 +515,7 @@ async def ask(
     """
 
     response = client.chat.completions.create(
-        model="llama3-8b-8192",
+        model="openai/gpt-oss-20b",
         messages=[
             {"role": "system", "content": "You are a helpful agriculture assistant."},
             {"role": "user", "content": ai_prompt}
